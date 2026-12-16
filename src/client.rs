@@ -58,8 +58,12 @@ pub fn is_read_only_request(method: &Method, segments: &[&str], body: Option<&Va
         ("POST", ["dags", _, "clearTaskInstances"])
         | ("POST", ["dags", _, "updateTaskInstancesState"])
         | ("POST", ["dags", _, "dagRuns", _, "clear"])
-        | ("PATCH", ["dags", _, "dagRuns", _, "taskInstances", _])
-        | ("PATCH", ["dags", _, "dagRuns", _, "taskInstances", _, _]) => dry_run,
+        | ("PATCH", ["dags", _, "dagRuns", _, "taskInstances", _]) => dry_run,
+        // A mapped task instance (`.../{task_id}/{map_index}`); not `setNote`,
+        // which has no dry run and always writes.
+        ("PATCH", ["dags", _, "dagRuns", _, "taskInstances", _, last]) if *last != "setNote" => {
+            dry_run
+        }
         _ => false,
     }
 }
@@ -382,6 +386,31 @@ mod tests {
             Some(json!({"dry_run": true}))
         ));
         assert!(!ok(Method::PATCH, "/dags/d", None));
+        assert!(!ok(
+            Method::PATCH,
+            "/dags",
+            Some(json!({"is_paused": true}))
+        ));
+        assert!(ok(
+            Method::PATCH,
+            "/dags/d/dagRuns/r/taskInstances/t/3",
+            Some(json!({"dry_run": true}))
+        ));
+        assert!(!ok(
+            Method::PATCH,
+            "/dags/d/dagRuns/r/taskInstances/t/setNote",
+            Some(json!({"note": "x", "dry_run": true}))
+        ));
+        assert!(!ok(
+            Method::POST,
+            "/datasets/events",
+            Some(json!({"dataset_uri": "s3://b/k", "dry_run": true}))
+        ));
+        assert!(!ok(
+            Method::DELETE,
+            "/datasets/queuedEvent/s3%3A%2F%2Fb",
+            None
+        ));
         assert!(!ok(Method::DELETE, "/dags/d/dagRuns/r", None));
         assert!(!ok(Method::PUT, "/parseDagFile/x", None));
     }

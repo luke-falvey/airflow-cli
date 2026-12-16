@@ -33,9 +33,12 @@ airflow-cli runs trigger my_dag --conf '{"date": "2026-11-01"}' --wait
 - **Usage guide and worked examples:** [SKILLS.md](SKILLS.md). It has YAML front matter, so it can be dropped into a skills directory as-is.
 - **Configuration:** profiles in `~/.airflow.toml`, with optional read-only mode; see [Configuration](#configuration).
 - **Command coverage:**
-  - DAGs: list, get, details, pause, unpause, delete, source, tasks, reparse, stats, warnings.
+  - DAGs: list, get, details, pause, unpause (one DAG, or every DAG matching `--pattern`), delete, source,
+    tasks, reparse, stats, warnings.
   - DAG runs: list, get, trigger, wait, clear, set state, note, delete.
-  - Task instances: list, get, logs, tries, clear, set state.
+  - Task instances: list, get, logs, tries, clear, set state, note.
+  - Datasets: list, get, events, create an event (which triggers dataset-scheduled DAGs), list and clear
+    queued events.
   - XComs, variables (with import/export), connections, pools, import errors, health, version, server config.
   - Everything else in the API through `airflow-cli api METHOD PATH`.
 

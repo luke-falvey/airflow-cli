@@ -651,3 +651,193 @@ fn invalid_token_prefix_is_rejected() {
             "token_prefix must be a single word",
         ));
 }
+
+#[test]
+fn pause_by_pattern_patches_matching_dags() {
+    let mut server = Server::new();
+    let m = server
+        .mock("PATCH", "/api/v1/dags")
+        .match_query(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("dag_id_pattern".into(), "etl_".into()),
+            Matcher::UrlEncoded("update_mask".into(), "is_paused".into()),
+            Matcher::UrlEncoded("tags".into(), "team".into()),
+        ]))
+        .match_body(Matcher::Json(json!({"is_paused": true})))
+        .with_body(r#"{"dags":[{"dag_id":"etl_a","is_paused":true}],"total_entries":1}"#)
+        .create();
+    let env = Env::for_server(&server);
+    env.cmd()
+        .args([
+            "dags",
+            "pause",
+            "--pattern",
+            "etl_",
+            "--tag",
+            "team",
+            "--compact",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("etl_a"));
+    m.assert();
+    // A pattern and a DAG id are exclusive, and one of them is needed.
+    env.cmd()
+        .args(["dags", "pause", "etl", "--pattern", "x"])
+        .assert()
+        .code(2);
+    env.cmd().args(["dags", "unpause"]).assert().code(2);
+    env.cmd()
+        .args(["dags", "pause", "--pattern", " "])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("every DAG"));
+}
+
+#[test]
+fn task_note_patches_set_note() {
+    let mut server = Server::new();
+    let plain = server
+        .mock(
+            "PATCH",
+            "/api/v1/dags/etl/dagRuns/r1/taskInstances/load/setNote",
+        )
+        .match_body(Matcher::Json(json!({"note": "flaky"})))
+        .with_body(r#"{"note":"flaky"}"#)
+        .create();
+    let mapped = server
+        .mock(
+            "PATCH",
+            "/api/v1/dags/etl/dagRuns/r1/taskInstances/load/2/setNote",
+        )
+        .with_body(r#"{"note":"x"}"#)
+        .create();
+    let env = Env::for_server(&server);
+    env.cmd()
+        .args(["tasks", "note", "etl", "r1", "load", "flaky"])
+        .assert()
+        .success();
+    env.cmd()
+        .args([
+            "tasks",
+            "note",
+            "etl",
+            "r1",
+            "load",
+            "x",
+            "--map-index",
+            "2",
+        ])
+        .assert()
+        .success();
+    plain.assert();
+    mapped.assert();
+}
+
+#[test]
+fn datasets_create_event_and_clear_queued() {
+    let mut server = Server::new();
+    let create = server
+        .mock("POST", "/api/v1/datasets/events")
+        .match_body(Matcher::Json(json!({
+            "dataset_uri": "s3://bucket/key",
+            "extra": {"rows": 10}
+        })))
+        .with_body(r#"{"dataset_uri":"s3://bucket/key","id":7}"#)
+        .create();
+    let clear = server
+        .mock(
+            "DELETE",
+            "/api/v1/datasets/queuedEvent/s3:%2F%2Fbucket%2Fkey",
+        )
+        .match_query(Matcher::UrlEncoded(
+            "before".into(),
+            "2026-01-01T00:00:00Z".into(),
+        ))
+        .with_status(204)
+        .create();
+    let clear_dag = server
+        .mock("DELETE", "/api/v1/dags/etl/datasets/queuedEvent")
+        .with_status(204)
+        .create();
+    let list = server
+        .mock("GET", "/api/v1/datasets")
+        .match_query(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("uri_pattern".into(), "s3".into()),
+            Matcher::UrlEncoded("dag_ids".into(), "a,b".into()),
+        ]))
+        .with_body(r#"{"datasets":[],"total_entries":0}"#)
+        .create();
+    let env = Env::for_server(&server);
+    env.cmd()
+        .args([
+            "datasets",
+            "create-event",
+            "s3://bucket/key",
+            "--extra",
+            r#"{"rows": 10}"#,
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"id\": 7"));
+    env.cmd()
+        .args([
+            "datasets",
+            "clear-queued",
+            "--uri",
+            "s3://bucket/key",
+            "--before",
+            "2026-01-01T00:00:00Z",
+        ])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["datasets", "clear-queued", "--dag", "etl"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["datasets", "list", "--uri-pattern", "s3", "--dag", "a,b"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["datasets", "create-event", "s3://x", "--extra", "[1]"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("JSON object"));
+    create.assert();
+    clear.assert();
+    clear_dag.assert();
+    list.assert();
+}
+
+#[test]
+fn read_only_blocks_new_write_commands() {
+    let mut server = Server::new();
+    let writes: Vec<_> = ["POST", "PATCH", "PUT", "DELETE"]
+        .into_iter()
+        .map(|m| server.mock(m, Matcher::Any).expect(0).create())
+        .collect();
+    let env = read_only_env(&server);
+    for args in [
+        vec!["dags", "pause", "--pattern", "etl"],
+        vec!["tasks", "note", "etl", "r1", "load", "n"],
+        vec!["datasets", "create-event", "s3://b/k"],
+        vec!["datasets", "clear-queued", "--dag", "etl"],
+        vec![
+            "api",
+            "PATCH",
+            "/dags/etl/dagRuns/r1/taskInstances/load/setNote",
+            "--data",
+            r#"{"note": "x", "dry_run": true}"#,
+        ],
+    ] {
+        env.cmd()
+            .args(["-p", "prod"])
+            .args(&args)
+            .assert()
+            .code(5)
+            .stderr(predicate::str::contains("read-only"));
+    }
+    for m in writes {
+        m.assert();
+    }
+}

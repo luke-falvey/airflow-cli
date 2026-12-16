@@ -215,6 +215,7 @@ fn dispatch(client: &Client, out: Output, command: Command) -> Result<i32> {
         Command::Variables(cmd) => variables(client, out, cmd),
         Command::Connections(cmd) => connections(client, out, cmd),
         Command::Pools(cmd) => pools(client, out, cmd),
+        Command::Datasets(cmd) => datasets(client, out, cmd),
         Command::ImportErrors(cmd) => match cmd {
             ImportErrorsCmd::List { page } => show(
                 out,
@@ -234,6 +235,33 @@ fn set_paused(client: &Client, dag_id: &str, paused: bool) -> Result<Value> {
         &q(&[("update_mask", "is_paused".into())]),
         Some(&json!({ "is_paused": paused })),
     )
+}
+
+/// Pause or unpause one DAG, or every DAG matching a pattern (and tags).
+fn pause(client: &Client, args: PauseArgs, paused: bool) -> Result<Value> {
+    match (args.dag_id, args.pattern) {
+        (Some(dag_id), _) => set_paused(client, &dag_id, paused),
+        (None, Some(pattern)) => {
+            if pattern.trim().is_empty() {
+                bail!("--pattern is empty; it would match every DAG");
+            }
+            let mut query = q(&[
+                ("dag_id_pattern", pattern),
+                ("update_mask", "is_paused".into()),
+                ("limit", "1000".into()),
+            ]);
+            for t in args.tags {
+                query.push(("tags".into(), t));
+            }
+            client.json(
+                Method::PATCH,
+                &["dags"],
+                &query,
+                Some(&json!({ "is_paused": paused })),
+            )
+        }
+        (None, None) => bail!("give a DAG id or --pattern"),
+    }
 }
 
 fn file_token(client: &Client, dag_id: &str) -> Result<String> {
@@ -273,8 +301,8 @@ fn dags(client: &Client, out: Output, cmd: DagsCmd) -> Result<i32> {
         DagsCmd::Details { dag_id } => {
             show(out, client.get(&["dags", &dag_id, "details"], &vec![]))
         }
-        DagsCmd::Pause { dag_id } => show(out, set_paused(client, &dag_id, true)),
-        DagsCmd::Unpause { dag_id } => show(out, set_paused(client, &dag_id, false)),
+        DagsCmd::Pause(args) => show(out, pause(client, args, true)),
+        DagsCmd::Unpause(args) => show(out, pause(client, args, false)),
         DagsCmd::Delete { dag_id } => show(
             out,
             client.json(Method::DELETE, &["dags", &dag_id], &vec![], None),
@@ -620,6 +648,101 @@ fn tasks(client: &Client, out: Output, cmd: TasksCmd) -> Result<i32> {
                     Some(&json!({ "new_state": state, "dry_run": dry_run })),
                 ),
             )
+        }
+        TasksCmd::Note {
+            dag_id,
+            run_id,
+            task_id,
+            note,
+            map_index,
+        } => {
+            let m = map_index.map(|m| m.to_string());
+            let mut path = ti_path(&dag_id, &run_id, &task_id, &m);
+            path.push("setNote");
+            show(
+                out,
+                client.json(
+                    Method::PATCH,
+                    &path,
+                    &vec![],
+                    Some(&json!({ "note": note })),
+                ),
+            )
+        }
+    }
+}
+
+/// `/datasets/queuedEvent/{uri}` or `/dags/{dag}/datasets/queuedEvent`.
+fn queued_path<'a>(dag: &'a Option<String>, uri: &'a Option<String>) -> Result<Vec<&'a str>> {
+    match (dag, uri) {
+        (Some(d), _) => Ok(vec!["dags", d, "datasets", "queuedEvent"]),
+        (None, Some(u)) => Ok(vec!["datasets", "queuedEvent", u]),
+        (None, None) => bail!("give --dag or --uri"),
+    }
+}
+
+fn datasets(client: &Client, out: Output, cmd: DatasetsCmd) -> Result<i32> {
+    match cmd {
+        DatasetsCmd::List {
+            uri_pattern,
+            dags,
+            page,
+        } => {
+            let mut query = Query::new();
+            if let Some(p) = uri_pattern {
+                query.push(("uri_pattern".into(), p));
+            }
+            if !dags.is_empty() {
+                query.push(("dag_ids".into(), dags.join(",")));
+            }
+            show(out, client.list(&["datasets"], "datasets", query, &page))
+        }
+        DatasetsCmd::Get { uri } => show(out, client.get(&["datasets", &uri], &vec![])),
+        DatasetsCmd::Events {
+            dataset_id,
+            source_dag,
+            source_run,
+            source_task,
+            page,
+        } => {
+            let mut query = Query::new();
+            for (k, v) in [
+                ("dataset_id", dataset_id.map(|d| d.to_string())),
+                ("source_dag_id", source_dag),
+                ("source_run_id", source_run),
+                ("source_task_id", source_task),
+            ] {
+                if let Some(v) = v {
+                    query.push((k.into(), v));
+                }
+            }
+            show(
+                out,
+                client.list(&["datasets", "events"], "dataset_events", query, &page),
+            )
+        }
+        DatasetsCmd::CreateEvent { uri, extra } => {
+            let mut body = json!({ "dataset_uri": uri });
+            if let Some(e) = extra {
+                let extra = input::json_arg(&e)?;
+                if !extra.is_object() {
+                    bail!("--extra must be a JSON object");
+                }
+                body["extra"] = extra;
+            }
+            show(
+                out,
+                client.json(Method::POST, &["datasets", "events"], &vec![], Some(&body)),
+            )
+        }
+        DatasetsCmd::Queued { dag, uri } => {
+            show(out, client.get(&queued_path(&dag, &uri)?, &vec![]))
+        }
+        DatasetsCmd::ClearQueued { dag, uri, before } => {
+            let query = before.map(|b| q(&[("before", b)])).unwrap_or_default();
+            client.json(Method::DELETE, &queued_path(&dag, &uri)?, &query, None)?;
+            eprintln!("cleared queued dataset events");
+            Ok(0)
         }
     }
 }
