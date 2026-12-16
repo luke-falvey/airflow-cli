@@ -95,6 +95,9 @@ pub enum Command {
     /// Pools.
     #[command(subcommand)]
     Pools(PoolsCmd),
+    /// Datasets: list, events, create events, queued events.
+    #[command(subcommand, visible_alias = "dataset")]
+    Datasets(DatasetsCmd),
     /// DAG import (parse) errors.
     #[command(subcommand)]
     ImportErrors(ImportErrorsCmd),
@@ -169,10 +172,10 @@ pub enum DagsCmd {
     Get { dag_id: String },
     /// Full DAG details (GET /dags/{dag_id}/details).
     Details { dag_id: String },
-    /// Pause a DAG.
-    Pause { dag_id: String },
-    /// Unpause a DAG.
-    Unpause { dag_id: String },
+    /// Pause a DAG, or every DAG matching --pattern.
+    Pause(PauseArgs),
+    /// Unpause a DAG, or every DAG matching --pattern.
+    Unpause(PauseArgs),
     /// Delete a DAG and its metadata (DELETE /dags/{dag_id}).
     #[command(visible_alias = "rm")]
     Delete { dag_id: String },
@@ -201,6 +204,20 @@ pub enum DagsCmd {
         #[command(flatten)]
         page: Page,
     },
+}
+
+/// Which DAGs `dags pause`/`unpause` change.
+#[derive(Args, Clone)]
+pub struct PauseArgs {
+    /// The DAG to change.
+    #[arg(required_unless_present = "pattern")]
+    pub dag_id: Option<String>,
+    /// Instead, change every DAG whose id contains this text (PATCH /dags).
+    #[arg(long, conflicts_with = "dag_id")]
+    pub pattern: Option<String>,
+    /// With --pattern: only DAGs with this tag (repeatable; any match).
+    #[arg(long = "tag", requires = "pattern")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -369,6 +386,80 @@ pub enum TasksCmd {
         map_index: Option<i64>,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Set a task instance's note (PATCH .../taskInstances/{task_id}/setNote).
+    Note {
+        dag_id: String,
+        run_id: String,
+        task_id: String,
+        note: String,
+        /// Map index of a mapped task.
+        #[arg(long)]
+        map_index: Option<i64>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DatasetsCmd {
+    /// List datasets (GET /datasets).
+    #[command(visible_alias = "ls")]
+    List {
+        /// Only URIs containing this text.
+        #[arg(long)]
+        uri_pattern: Option<String>,
+        /// Only datasets these DAGs produce or consume (repeatable or comma-separated).
+        #[arg(long = "dag", value_delimiter = ',')]
+        dags: Vec<String>,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// Get a dataset by URI (GET /datasets/{uri}).
+    Get { uri: String },
+    /// List dataset events (GET /datasets/events).
+    Events {
+        /// Only events of this dataset id (from `datasets get`).
+        #[arg(long)]
+        dataset_id: Option<u64>,
+        /// Only events emitted by this DAG.
+        #[arg(long)]
+        source_dag: Option<String>,
+        /// Only events emitted by this run.
+        #[arg(long)]
+        source_run: Option<String>,
+        /// Only events emitted by this task.
+        #[arg(long)]
+        source_task: Option<String>,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// Record an event for a dataset, which triggers DAGs scheduled on it
+    /// (POST /datasets/events).
+    CreateEvent {
+        uri: String,
+        /// JSON object stored with the event (inline, @file or -).
+        #[arg(long, value_name = "JSON")]
+        extra: Option<String>,
+    },
+    /// Dataset events waiting to trigger a DAG run (GET .../queuedEvent).
+    Queued {
+        /// Events queued for this DAG.
+        #[arg(long, required_unless_present = "uri", conflicts_with = "uri")]
+        dag: Option<String>,
+        /// Events queued for this dataset URI.
+        #[arg(long)]
+        uri: Option<String>,
+    },
+    /// Delete queued dataset events (DELETE .../queuedEvent).
+    ClearQueued {
+        /// Events queued for this DAG.
+        #[arg(long, required_unless_present = "uri", conflicts_with = "uri")]
+        dag: Option<String>,
+        /// Events queued for this dataset URI.
+        #[arg(long)]
+        uri: Option<String>,
+        /// Only events queued before this timestamp, e.g. 2026-01-31T00:00:00Z.
+        #[arg(long)]
+        before: Option<String>,
     },
 }
 

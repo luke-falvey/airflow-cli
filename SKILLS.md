@@ -84,8 +84,8 @@ error: profile 'prod' is read-only: refusing POST /api/v1/dags/etl/dagRuns becau
   - `connections test`
   - dry runs: `tasks clear --dry-run`, `runs clear --dry-run` and `tasks set-state --dry-run`
 - **Refused:** everything else, including the `api` passthrough. That covers triggering, pausing and
-  unpausing, clearing, setting states, notes, deletes, re-parsing, and creating or changing variables,
-  connections and pools.
+  unpausing (including `--pattern` bulk changes), clearing, setting states, notes, deletes,
+  re-parsing, dataset events, and creating or changing variables, connections and pools.
 
 This is a client-side guard against mistakes. For real access control, give the profile an Airflow
 user with the `Viewer` role as well.
@@ -291,6 +291,14 @@ airflow-cli dags source my_dag | less
 airflow-cli dags stats my_dag other_dag
 ```
 
+### Pause or unpause many DAGs
+
+```bash
+airflow-cli dags list --pattern etl_ --tag team-data --compact | jq -r '.dags[].dag_id'   # check first
+airflow-cli dags pause --pattern etl_ --tag team-data     # every matching DAG (PATCH /dags)
+airflow-cli dags unpause --pattern etl_ --tag team-data
+```
+
 ### Runs history
 
 ```bash
@@ -310,6 +318,7 @@ airflow-cli runs clear my_dag "$RUN"                     # re-run the whole run
 airflow-cli tasks set-state my_dag "$RUN" flaky_task success
 airflow-cli runs set-state my_dag "$RUN" failed          # give up on a stuck run
 airflow-cli runs note my_dag "$RUN" "re-ran after upstream fix"
+airflow-cli tasks note my_dag "$RUN" load "marked success by hand: upstream file was late"
 ```
 
 ### Task logs, tries and XComs
@@ -331,16 +340,26 @@ airflow-cli pools list --compact | jq -r '.pools[] | "\(.name) \(.occupied_slots
 airflow-cli pools delete warehouse
 ```
 
+### Datasets
+
+```bash
+airflow-cli datasets list --uri-pattern s3://bucket
+airflow-cli datasets get s3://bucket/key
+airflow-cli datasets events --source-dag producer --limit 10
+airflow-cli datasets create-event s3://bucket/key --extra '{"rows": 10}'   # triggers DAGs scheduled on it
+airflow-cli datasets queued --dag consumer                                 # events waiting to trigger it
+airflow-cli datasets clear-queued --dag consumer                           # drop them
+```
+
 ### Anything else: the `api` passthrough
 
-Every other endpoint (users, roles, datasets, event logs, plugins, providers and so on) is available
+Every other endpoint (users, roles, event logs, plugins, providers and so on) is available
 through `api`. Paths are relative to `/api/v1`:
 
 ```bash
 airflow-cli api GET /users --query limit=50
 airflow-cli api GET /eventLogs -q dag_id=my_dag -q limit=20
-airflow-cli api POST /datasets/events --data '{"dataset_uri": "s3://bucket/key"}'
-airflow-cli api GET '/datasets?uri_pattern=s3'
+airflow-cli api PATCH /users/bob --data '{"roles": [{"name": "Op"}]}' -q update_mask=roles
 ```
 
 ### Clean up after tests
